@@ -2,3 +2,5 @@
 out/
 emu-work/
 *.syx
+__pycache__/
+*.pyc
