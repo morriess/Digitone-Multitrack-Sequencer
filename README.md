@@ -1,3 +1,14 @@
+# Digitone Multitrack Sequencer
+
+> **Early development.** This repo continues from
+> [Drum Mode](https://github.com/morriess/Digitone-Drum-Mode) and adds OXI One
+> Multitrack-style sequencing: each of a MIDI track's 8 lanes can send on **its own MIDI
+> channel**, so one track can drive up to 8 mono parts on different synths. See the
+> [roadmap](ROADMAP.md). Until the first release, everything below describes the Drum Mode
+> base it starts from. For a stable build, use Drum Mode itself.
+
+---
+
 ![Drum Mode: 8 voices per MIDI track, fully integrated](docs/banner/drum-mode-banner.jpg)
 
 # Drum Mode
