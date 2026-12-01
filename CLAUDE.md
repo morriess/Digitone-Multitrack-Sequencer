@@ -16,4 +16,10 @@
   The harness logs sequencer notes before `ev_seq_midi` changes them, so check routed
   channels on DIN (`d.din_sent`), as `tests/test_multitrack.py` does. Project slot 1 holds
   the write-protected presets: save tests to slot 2 or later.
+- OS 1.44 values found for 0.2 (digiemu value scans, see `src/multitrack.c`): swing is the byte
+  at 0x4055a930 (swing - 50); a MIDI step's micro timing is the signed byte at its track data
+  + 256 + step (1/384, 24 to a 16th); the track's LEN is the byte at track data + 962 (an
+  index into Elektron's length table). The timeline runs 5,400,000 units a 16th at 1X. At
+  PLAY the stock fires step 1 first (step 0 was fired while stopped) and its first note
+  comes about 0.15 step after the grid.
 - Plan and parked ideas: [ROADMAP.md](ROADMAP.md). 0.1 has no per-lane CC or p-locks.

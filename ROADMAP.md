@@ -22,27 +22,30 @@ Its IDs are chosen so the two can share a firmware later.
 - The MULTITRACK page (mod page 28): Lane Channels and Lane Velocity.
 - **No CC or p-locks per lane.**
 
-**Next:** test on the unit with two or more instruments.
+## 0.2.0: length and speed per lane (built, tested in the emulator)
+
+- Length per lane: `TRK` or 1 up to the track's length. Speed per lane: 1/8X to 2X,
+  relative to the track. Both per pattern, in the kits.
+- Lanes with their own length or speed are played by Multitrack from their own playhead
+  (a timed note queue and its own task, woken by the audio render), keeping the stock's
+  **swing** (on the lane's odd steps) and **micro timing** (from the lane's own step), with
+  the track's LEN as note length.
+- Lanes are mono: a lane's new note ends its previous one.
+- The MULTITRACK page gets Lane Length and Lane Speed views.
+- Same approach possible for Drum Mode's lanes later (Drum Mode 0.11 already has a note task).
+
+**Next:** test 0.1 and 0.2 on the unit with two or more instruments.
 
 ## Later (maybe)
 
-- **A length per lane** (polymeter, e.g. a 16-step bass against a 12-step arp) and **speed and
-  start/end per lane**. Each lane needs its own playhead, and those lanes would be played by
-  Multitrack itself instead of the stock sequencer.
-  - **Must keep swing and microtiming.** The stock applies them only to the notes it plays,
-    so Multitrack applies them itself to the lanes it plays: the pattern's swing on the
-    lane's even steps, and the microtiming nudge stored on the lane's own step. First step:
-    find where swing and per-step microtiming are kept in the pattern data (diff memory in
-    digiemu while changing them).
-  - To decide: trig conditions and probability on those lanes (recreate them too, or leave
-    them out at first).
-  - The same approach should work for Drum Mode's lanes later. Drum Mode 0.11 already has a
-    note task with precise timing.
+- **Trig conditions, probability and per-step LEN locks on lanes with their own length or
+  speed.** Each lane would count its own loops for A:B conditions.
+- **Lanes longer than their track** (Multitrack would take over the PAGE key for them).
 - **One CC per lane**, like OXI's single mod lane per Multitrack lane: one CC number per lane
   with a value per step, or a simple LFO.
 - **Velocity and gate per step per lane.** Today a step's length is shared by its lanes,
   and each lane has one velocity.
 - **Combining with Drum Mode in one firmware.** Multitrack already refuses Drum Mode tracks.
   Drum Mode needs the same check (reading Multitrack's id 189), and the combined project
-  data has to fit core's 480 bytes (Drum Mode about 180, Multitrack about 164, DigiArp 272).
+  data has to fit core's 480 bytes (Drum Mode about 180, Multitrack up to 292 since 0.2, DigiArp 272).
 - A pad shortcut to set a lane's channel (hold the lane key and turn a knob).

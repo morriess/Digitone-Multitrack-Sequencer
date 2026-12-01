@@ -8,7 +8,7 @@ sequence with a pitch per step**, and sends on **a MIDI channel of its own** at 
 velocity. One MIDI track can play up to 8 parts on different instruments, and the 4 MIDI
 tracks up to 32.
 
-> **Beta (0.1.0).** Tested in the [digiemu](https://github.com/irpina/digiemu) emulator, not
+> **Beta (0.2.0).** Tested in the [digiemu](https://github.com/irpina/digiemu) emulator, not
 > yet on a unit. See the [roadmap](ROADMAP.md).
 
 It's its own mod and builds its own firmware. It's a sibling of
@@ -41,14 +41,31 @@ chromatically on its channel, and **LIVE RECORDING** writes what you play into t
 Without KEYBOARD mode, keys 1–8 record their lane's pen note in LIVE RECORDING. MIDI notes
 coming in on the track's channel play the selected lane but aren't recorded.
 
-**Channels and velocities:** on the **MULTITRACK page**, press LFO to reach the LFO page,
-then LFO again for **Lane Channels**, and once more for **Lane Velocity**. Knobs A–H are
-lanes 1–8. A channel is `TRK` (the track's own channel, shown underneath) or 1–16. These
-are saved **per pattern and per track** with the project.
+**Lane settings:** on the **MULTITRACK page**, press LFO to reach the LFO page, then LFO
+again for **Lane Channels**, and keep pressing LFO for **Lane Velocity**, **Lane Length** and
+**Lane Speed**. Knobs A–H are lanes 1–8. All of these are saved **per pattern and per
+track** with the project.
+- **Channel:** `TRK` (the track's own channel, shown underneath) or 1–16.
+- **Velocity:** 1–127.
+- **Length:** `TRK` (the track's length, shown underneath) or 1 up to the track's length.
+  A shorter lane loops on its own: a 3-step lane against a 16-step track is polymeter.
+- **Speed:** 1/8X, 1/4X, 1/2X, 3/4X, 1X, 3/2X or 2X, relative to the track, like the
+  stock's SCALE.
 
-**Playback:** the stock sequencer plays the steps, so timing, swing, micro timing,
-conditions and note length are the stock's. Multitrack swaps in each lane's pitch and sends
-it on the lane's channel at the lane's velocity.
+**Lanes with their own length or speed** are played by Multitrack itself, from their own
+playhead, with the stock's timing rules:
+- **Swing:** the pattern's swing delays the lane's odd steps, the same way the stock delays
+  a track's odd steps.
+- **Micro timing:** the micro timing on the lane's own step moves its note.
+- **Note length:** the track's LEN (TRIG page), in the lane's own steps.
+- **Not yet:** trig conditions, probability and per-step LEN locks don't apply to these
+  lanes. They do apply to lanes at the track's own length and speed.
+- In GRID RECORDING the selected lane's playing step lights white, and steps past its length
+  light dim (they don't play).
+
+**Playback:** lanes at the track's own length and speed are played by the stock sequencer,
+so timing, swing, micro timing, conditions and note length are the stock's. Multitrack swaps
+in each lane's pitch and sends it on the lane's channel at the lane's velocity.
 
 ### Not in 0.1
 
@@ -56,7 +73,6 @@ it on the lane's channel at the lane's velocity.
   channel.
 - **One length per step for all lanes, and no velocity per step.** Each lane has one
   velocity.
-- **No length or speed per lane** yet: every lane follows the track's length.
 - See the [roadmap](ROADMAP.md) for what's planned.
 
 ### Things to know
@@ -79,7 +95,7 @@ it on the lane's channel at the lane's velocity.
 
 ```sh
 ./build.sh /path/to/Digitone_and_Digitone_Keys_OS1.44.syx
-# -> out/Digitone_OS1.44_Multitrack.syx  (shows as OS version M010 on the unit)
+# -> out/Digitone_OS1.44_Multitrack.syx  (shows as OS version M020 on the unit)
 ```
 
 Needs git, python3 and an m68k cross compiler (`m68k-elf-gcc` or `m68k-linux-gnu-gcc`). The
@@ -93,8 +109,12 @@ With a [digiemu](https://github.com/irpina/digiemu) checkout and its patched Uni
 (`tools/install-patched-unicorn.sh`), after a build:
 
 ```sh
-DIGIEMU=~/digiemu uv run --project ~/digiemu python tests/test_multitrack.py out/Digitone_OS1.44_Multitrack.syx
+DIGIEMU=~/digiemu uv run --project ~/digiemu python tests/test_multitrack.py $PWD/out/Digitone_OS1.44_Multitrack.syx
+DIGIEMU=~/digiemu uv run --project ~/digiemu python tests/test_polymeter.py $PWD/out/Digitone_OS1.44_Multitrack.syx
 ```
+
+`test_polymeter.py` times the notes on DIN against a lane the stock plays: length, speed,
+swing and micro timing.
 
 `tests/emu_session.py` is the emulator harness from Drum Mode's tests.
 

@@ -119,14 +119,22 @@ typedef void (*led_set_fn)(void *mgr, int32_t led, int32_t layer, int32_t colour
 #define MAX_KITS        8
 #define MAX_PINS        8
 #define MT_PATTERNS     128
-#define STORE_VERSION   1
+#define STORE_VERSION   2               /* 2: lane length and speed in the kits (0.2) */
 #define CHAN_TRK        0               /* a lane's channel: 0 the track's, 1-16 */
 #define CHAN_MAX        16
 
 struct mt_kit {
     uint8_t chan[MT_LANES];
     uint8_t vel[MT_LANES];
+    uint8_t len[MT_LANES];              /* 0.2: the lane's length, 0 the track's, else 1-64 (at most the track's) */
+    uint8_t speed[MT_LANES];            /* 0.2: SPEED_1X, or another of mt_speeds */
 };
+/* 0.2: a lane's speed, as the stock's track SCALE, relative to its track: p/q of the track's steps per step. */
+#define SPEEDS          7
+#define SPEED_1X        4
+static const uint8_t mt_speed_p[SPEEDS] = { 1, 1, 1, 3, 1, 3, 2 };
+static const uint8_t mt_speed_q[SPEEDS] = { 8, 4, 2, 4, 1, 2, 1 };
+static const char *const mt_speed_names[SPEEDS] = { "1/8X", "1/4X", "1/2X", "3/4X", "1X", "3/2X", "2X" };
 /* The project's kits ("MTRK", a variable block: core saves the bytes it holds). Each kit counts its uses: pattern
  * tracks, and pins (a saved pattern's kit, so a pattern reload brings it back as it was). */
 struct mt_store {
@@ -139,7 +147,7 @@ struct mt_store {
     uint16_t pins[MAX_PINS];            /* +20 pattern << 2 | track, kit << 12 */
     struct mt_kit kit[MAX_KITS];        /* +36 */
 };
-#define STORE_HEAD      36
+#define STORE_HEAD      36              /* then MAX_KITS kits of 32 bytes: 292 bytes at most */
 static struct mt_store mt_store;
 
 /* The playing pattern's working copy. */
@@ -148,6 +156,8 @@ static struct {
     uint8_t mutes[MT_TRACKS];           /* bit per lane */
     uint8_t chan[MT_TRACKS][MT_LANES];
     uint8_t vel[MT_TRACKS][MT_LANES];
+    uint8_t len[MT_TRACKS][MT_LANES];   /* 0 the track's */
+    uint8_t speed[MT_TRACKS][MT_LANES];
 } mt;
 static int8_t mt_kit_of[MT_TRACKS];     /* the kit each track of the playing pattern uses, -1 none yet */
 static volatile uint8_t mt_unset;       /* bit t: the playing pattern has no settings for track t yet */
@@ -230,13 +240,16 @@ static void track_defaults(int32_t t)
     for (int32_t l = 0; l < MT_LANES; l++) {
         mt.chan[t][l] = CHAN_TRK;
         mt.vel[t][l] = 100;
+        mt.len[t][l] = 0;
+        mt.speed[t][l] = SPEED_1X;
     }
 }
 
 static int32_t kit_same(const struct mt_kit *k, int32_t t)
 {
     for (int32_t l = 0; l < MT_LANES; l++)
-        if (k->chan[l] != mt.chan[t][l] || k->vel[l] != mt.vel[t][l])
+        if (k->chan[l] != mt.chan[t][l] || k->vel[l] != mt.vel[t][l] || k->len[l] != mt.len[t][l]
+            || k->speed[l] != mt.speed[t][l])
             return 0;
     return 1;
 }
@@ -246,6 +259,8 @@ static void kit_put(struct mt_kit *k, int32_t t)
     for (int32_t l = 0; l < MT_LANES; l++) {
         k->chan[l] = mt.chan[t][l];
         k->vel[l] = mt.vel[t][l];
+        k->len[l] = mt.len[t][l];
+        k->speed[l] = mt.speed[t][l];
     }
 }
 
@@ -254,6 +269,8 @@ static void kit_get(const struct mt_kit *k, int32_t t)
     for (int32_t l = 0; l < MT_LANES; l++) {
         mt.chan[t][l] = k->chan[l] > CHAN_MAX ? CHAN_TRK : k->chan[l];
         mt.vel[t][l] = k->vel[l] < 1 || k->vel[l] > 127 ? 100 : k->vel[l];
+        mt.len[t][l] = k->len[l] > 64 ? 0 : k->len[l];
+        mt.speed[t][l] = k->speed[l] >= SPEEDS ? SPEED_1X : k->speed[l];
     }
 }
 
@@ -572,49 +589,125 @@ static uint8_t mt_on_pitch[MT_TRACKS][MT_LANES], mt_on_chan[MT_TRACKS][MT_LANES]
 static uint8_t mt_on_riders[MT_TRACKS][MT_LANES];      /* the riders sounding with each lane's note */
 volatile int32_t mt_routed_count;       /* for the tests */
 
-/* The riders' notes: queued at interrupt level (mt_seq_midi, one writer), sent by Multitrack's own task through the
- * port switch (MIDI isn't sent from inside the engine's interrupt). A ring; the semaphore wakes the task. */
-struct mt_send {
+/* Notes Multitrack sends itself, at a timeline time (0.2): the riders on a shared pitch (queued by mt_seq_midi, to go
+ * at once) and the lanes it plays on their own playheads (queued by mt_gen_trig, a step ahead). Slots 0-15 are the
+ * riders', 16-63 the lanes', so each range has one writer (two interrupts); a slot is written, then marked waiting,
+ * and only the task frees it. The render (ev_render_params, about 1500 times a second) wakes Multitrack's task when
+ * one is due; the task sends it through the port switch (MIDI isn't sent from inside the engine's interrupt). A note
+ * and its note off share an id: a note off is sent only while its note is the one sounding on that channel and pitch,
+ * so a later note on the same pitch isn't cut by an earlier note's off; and a lane is mono: its new note ends the one
+ * before. As Drum Mode 0.11's note queue (github.com/morriess/Digitone-Drum-Mode). */
+struct mt_rev {
+    volatile uint8_t state;             /* 0 free, 1 waiting */
     int8_t channel;
     uint8_t note, vel;                  /* vel 0: the note off */
+    int8_t track, lane;                 /* a lane's note (track 0-3), or -1: a rider */
+    uint8_t id, pad;
+    uint32_t time;
 };
-#define SEND_RING       32
-static struct mt_send mt_send[SEND_RING];
-static volatile uint32_t mt_send_head, mt_send_tail;
+#define RQ_RIDERS       16
+#define RQ_ALL          64
+static struct mt_rev mt_rq[RQ_ALL];
 extern int mt_os_task_create(void *tcb, void (*fn)(void), int prio, void *stack, int size);
 extern void mt_os_task_start(void *tcb);
 extern void mt_os_sem_init(void *sem, int count);
 extern void mt_os_sem_pend(void *sem);
 extern void mt_os_sem_post(void *sem);
-static uint32_t mt_tcb[32], mt_stack[512], mt_sem[4];
-static volatile int32_t mt_task_on;
+static uint32_t mt_tcb[32], mt_stack[1024], mt_sem[4];
+static volatile int32_t mt_task_on, mt_task_woken;
 volatile int32_t mt_rider_count;        /* rider notes sent, for the tests */
+volatile int32_t mt_lane_sent;          /* lane notes sent, for the tests */
+static uint8_t mt_cur_id[16][128];      /* the task's: the id of the note sounding on each channel and pitch, 0 none */
+static uint8_t mt_lane_id[MT_TRACKS][MT_LANES], mt_lane_ch[MT_TRACKS][MT_LANES], mt_lane_note[MT_TRACKS][MT_LANES];
+static volatile uint8_t mt_next_id[2];  /* per writer */
 
+static void rq_put(int32_t from, int32_t to, uint32_t time, int32_t channel, int32_t note, int32_t vel,
+                   int32_t track, int32_t lane, int32_t id)
+{
+    for (int32_t i = from; i < to; i++)
+        if (!mt_rq[i].state) {
+            struct mt_rev *e = &mt_rq[i];
+            e->channel = (int8_t)channel;
+            e->note = (uint8_t)note;
+            e->vel = (uint8_t)vel;
+            e->track = (int8_t)track;
+            e->lane = (int8_t)lane;
+            e->id = (uint8_t)id;
+            e->time = time;
+            e->state = 1;
+            return;
+        }
+}
+
+/* A rider's note on or off, now (id 0: its off always goes). */
 static void send_put(int32_t channel, int32_t note, int32_t vel)
 {
-    uint32_t h = mt_send_head;
-    if (h - mt_send_tail >= SEND_RING)
-        return;                         /* full: dropped */
-    mt_send[h % SEND_RING].channel = (int8_t)channel;
-    mt_send[h % SEND_RING].note = (uint8_t)note;
-    mt_send[h % SEND_RING].vel = (uint8_t)vel;
-    mt_send_head = h + 1;
+    rq_put(0, RQ_RIDERS, fw_timeline, channel, note, vel, -1, -1, 0);
+}
+
+static void send_off(int32_t ch, int32_t note)
+{
+    FW_MIDI_NOTE_OFF(ch, note);
+    mt_cur_id[ch][note] = 0;
 }
 
 static void mt_task(void)
 {
     for (;;) {
         mt_os_sem_pend(mt_sem);
-        while (mt_send_tail != mt_send_head) {
-            struct mt_send *e = &mt_send[mt_send_tail % SEND_RING];
-            if (e->vel)
-                FW_MIDI_NOTE_ON(e->channel, e->note, e->vel);
-            else
-                FW_MIDI_NOTE_OFF(e->channel, e->note);
-            mt_rider_count++;
-            mt_send_tail++;
+        mt_task_woken = 0;
+        for (int32_t i = 0; i < RQ_ALL; i++) {
+            struct mt_rev *e = &mt_rq[i];
+            int32_t ch = e->channel & 15, n = e->note & 127;
+            if (!e->state)
+                continue;
+            if (fw_transport != 1 && e->vel && e->lane >= 0) {
+                e->state = 0;           /* stopped: a lane's note still to come is dropped, its note off still goes */
+                continue;
+            }
+            if (fw_transport == 1 && (int32_t)(fw_timeline - e->time) < 0)
+                continue;
+            if (e->vel) {
+                if (e->lane >= 0) {     /* a lane is mono: its note before ends */
+                    int32_t t = e->track, l = e->lane, pc = mt_lane_ch[t][l], pn = mt_lane_note[t][l];
+                    if (mt_lane_id[t][l] && mt_cur_id[pc][pn] == mt_lane_id[t][l])
+                        send_off(pc, pn);
+                    mt_lane_id[t][l] = e->id;
+                    mt_lane_ch[t][l] = (uint8_t)ch;
+                    mt_lane_note[t][l] = (uint8_t)n;
+                    mt_seq_hits[t] |= (uint8_t)(1u << l);
+                    mt_lane_sent++;
+                } else
+                    mt_rider_count++;
+                if (mt_cur_id[ch][n])
+                    send_off(ch, n);    /* the same pitch still sounding on this channel: ended first */
+                FW_MIDI_NOTE_ON(ch, n, e->vel);
+                mt_cur_id[ch][n] = e->id ? e->id : 0xff;
+            } else {
+                if (!e->id || mt_cur_id[ch][n] == e->id)
+                    send_off(ch, n);
+                if (e->lane >= 0 && mt_lane_id[e->track][e->lane] == e->id)
+                    mt_lane_id[e->track][e->lane] = 0;
+                if (e->lane < 0)
+                    mt_rider_count++;
+            }
+            e->state = 0;
         }
     }
+}
+
+/* ev_render_params, interrupt level: wake the task when a note is due (or the transport stopped with notes left). */
+void mt_render(int16_t *words)
+{
+    (void)words;
+    if (!mt_task_on || mt_task_woken)
+        return;
+    for (int32_t i = 0; i < RQ_ALL; i++)
+        if (mt_rq[i].state && (fw_transport != 1 || (int32_t)(fw_timeline - mt_rq[i].time) >= 0)) {
+            mt_task_woken = 1;
+            mt_os_sem_post(mt_sem);
+            return;
+        }
 }
 
 static void task_start(void)
@@ -627,11 +720,104 @@ static void task_start(void)
     mt_os_task_start(mt_tcb);
 }
 
-/* seq-events' trig stage, interrupt level: the fired step and its time. */
+/* ---- 0.2: lanes on their own playheads -------------------------------------------------------------------------
+ * A lane with a length of its own (shorter than its track's) or a speed other than 1X is left out of the stock's chord
+ * (mt_fire_notes) and played by Multitrack: at each step the sequencer fires, the lane's steps that fall in the step
+ * about to play are queued at their times, with the stock's timing rules applied as the stock would to a track:
+ * - the step grid: the track's steps since PLAY (n) and their length D (the sequencer fires on the grid, one step
+ *   ahead; D measured between fires, 1/16 until there are two); a lane at speed p/q has steps of D q/p, lane step j at
+ *   track step j q/p, and plays its step j mod its length;
+ * - swing: the pattern's SWING (50-80 %) delays the lane's odd steps by (swing - 50) / 50 of its step, as the stock
+ *   delays a track's odd steps;
+ * - micro timing: the micro timing on the lane's own step (1/384 of a bar, 24 to a 16th) moves its note by that part of
+ *   its step;
+ * - length: the track's LEN (TRIG page), in the lane's steps (no per-step LEN locks; up to 16 steps).
+ * Trig conditions and probability aren't applied to these lanes (0.2). Found in OS 1.44 with digiemu: the swing is
+ * the byte SWING_ADDR (swing - 50); a MIDI step's micro timing the signed byte at its track's data + 256 + step; the
+ * track's LEN the byte at its data + 962, an index into Elektron's length table (mt_len16). */
+#define SWING_ADDR      ((volatile uint8_t *)0x4055a930)
+#define TRACK_MICRO     256
+#define TRACK_LEN       962
+#define LEN_INF         127
+static volatile int32_t mt_n[MT_TRACKS] = { -1, -1, -1, -1 };  /* the track's steps since PLAY, -1 stopped */
+static uint32_t mt_step_d[MT_TRACKS] = { TIMELINE_16TH, TIMELINE_16TH, TIMELINE_16TH, TIMELINE_16TH };
+static uint32_t mt_g0[MT_TRACKS];       /* when step 0 played */
+static volatile uint8_t mt_lane_k[MT_TRACKS][MT_LANES];        /* each own lane's step last queued, for the LEDs */
+volatile int32_t mt_lane_queued;        /* for the tests */
+
+/* A length index (the TRIG page's LEN) in 16ths of a step: 0.125 to 2 by 1/16, to 4 by 1/8, ... to 128 by 4. */
+static uint32_t mt_len16(int32_t v)
+{
+    static const uint8_t seg_start[7] = { 0, 31, 47, 63, 79, 95, 111 };
+    static const uint16_t base16[7] = { 2, 34, 68, 136, 272, 544, 1088 };    /* each segment's first, in 1/16 */
+    static const uint8_t inc16[7] = { 1, 2, 4, 8, 16, 32, 64 };
+    int32_t s = 6;
+    if (v < 0)
+        v = 0;
+    if (v >= LEN_INF)
+        return 16 * 16;                 /* INF: held, up to 16 steps (a lane's next note ends it sooner) */
+    while (s > 0 && v < seg_start[s])
+        s--;
+    return base16[s] + inc16[s] * (uint32_t)(v - seg_start[s]);
+}
+
+static int32_t own_lane(int32_t t, int32_t lane, int32_t tlen)
+{
+    return (mt.len[t][lane] && mt.len[t][lane] < tlen) || mt.speed[t][lane] != SPEED_1X;
+}
+
+static void queue_lanes(int32_t track, int32_t n, uint32_t g, uint32_t d)
+{
+    int32_t t = track - MT_FIRST, tlen = track_len(track), swing = *SWING_ADDR;
+    const uint8_t *data = fw_pattern + TRACK_DATA_SIZE * track;
+    uint32_t len16 = mt_len16(data[TRACK_LEN]);
+    if (swing > 30)
+        swing = 0;
+    for (int32_t l = 0; l < MT_LANES; l++) {
+        int32_t p, q, len, j, jend, ch;
+        uint32_t dl, gate;
+        if (!own_lane(t, l, tlen) || ((mt.mutes[t] >> l) & 1) || (ch = lane_channel(track, l)) < 0)
+            continue;
+        p = mt_speed_p[mt.speed[t][l]];
+        q = mt_speed_q[mt.speed[t][l]];
+        len = mt.len[t][l] ? mt.len[t][l] : tlen;
+        dl = d * (uint32_t)q / (uint32_t)p;
+        gate = dl / 16 * (len16 > 256 ? 256 : len16);
+        if (gate < dl / 16)
+            gate = dl / 16;
+        for (j = (n * p + q - 1) / q, jend = ((n + 1) * p + q - 1) / q; j < jend; j++) {
+            int32_t k = j % len, pitch = lane_pitch(data, k, l), off;
+            uint32_t at;
+            if (!pitch)
+                continue;
+            off = (int32_t)((uint32_t)(j * q - n * p) * d / (uint32_t)p);
+            if (j & 1)
+                off += (int32_t)(dl / 50 * (uint32_t)swing);
+            off += (int8_t)data[TRACK_MICRO + k] * (int32_t)(dl / 24);
+            at = g + (uint32_t)off;
+            if ((int32_t)(at - fw_timeline) < 0)
+                at = fw_timeline;       /* early micro timing on PLAY's first step: as soon as can be */
+            {
+                uint8_t id = (uint8_t)(mt_next_id[1] + 1);
+                if (!id)
+                    id = 1;             /* 0 is the riders' */
+                mt_next_id[1] = id;
+                rq_put(RQ_RIDERS, RQ_ALL, at, ch, pitch, mt.vel[t][l], t, l, id);
+                rq_put(RQ_RIDERS, RQ_ALL, at + gate, ch, pitch, 0, t, l, id);
+            }
+            mt_lane_k[t][l] = (uint8_t)k;
+            mt_lane_queued++;
+        }
+    }
+}
+
+/* seq-events' trig stage, interrupt level (every step the sequencer fires): the fired step and its time; on a
+ * Multitrack track playing, its own lanes' notes for the step about to play. */
 void mt_gen_trig(int32_t track, int32_t step, int32_t first, uint32_t *trig)
 {
     struct mt_fire *f;
     int32_t t = track - MT_FIRST;
+    uint32_t now = fw_timeline;
     (void)trig;
     if (!first || t < 0 || t >= MT_TRACKS)
         return;
@@ -639,10 +825,48 @@ void mt_gen_trig(int32_t track, int32_t step, int32_t first, uint32_t *trig)
     f = &mt_fire[t];
     f->prev_step = f->step;
     f->prev_time = f->time;
-    f->time = fw_timeline;
+    f->time = now;
     f->step = step;
     mt_seq_hits[t] |= mt_seq_next[t];   /* the step fired before plays now */
     mt_seq_next[t] = 0;
+    if (fw_transport != 1)
+        return;
+    {
+        int32_t n = mt_n[t];
+        uint32_t g;
+        if (n < 0) {                    /* the first fire with the transport running */
+            if (step > 0) {             /* PLAY's own step was fired while stopped (measured: step 1 comes first)
+                                         * and plays now: its lanes' notes too */
+                mt_g0[t] = now - (uint32_t)(step - 1) * mt_step_d[t];
+                if (mt_track(track))
+                    queue_lanes(track, step - 1, now, mt_step_d[t]);
+            }
+            n = step;
+            g = step == 0 ? now : now + mt_step_d[t];
+        } else {
+            uint32_t dd = now - f->prev_time;
+            n++;
+            if (n >= 2 && dd > TIMELINE_16TH / 16 && dd < TIMELINE_16TH * 16)
+                mt_step_d[t] = dd;
+            g = now + mt_step_d[t];
+        }
+        mt_n[t] = n;
+        if (n == 0)
+            mt_g0[t] = g;
+        if (mt_track(track))
+            queue_lanes(track, n, g, mt_step_d[t]);
+    }
+}
+
+/* The step of a lane playing on its own playhead nearest to now, for live recording; -1 stopped. */
+static int32_t own_hit_step(int32_t track, int32_t lane)
+{
+    int32_t t = track - MT_FIRST, tlen = track_len(track), len = mt.len[t][lane] ? mt.len[t][lane] : tlen, j;
+    uint32_t dl = mt_step_d[t] * mt_speed_q[mt.speed[t][lane]] / mt_speed_p[mt.speed[t][lane]];
+    if (mt_n[t] < 0 || fw_transport != 1 || !dl)
+        return -1;
+    j = (int32_t)((fw_timeline - mt_g0[t] + dl / 2) / dl);
+    return j % len;
 }
 
 volatile int32_t mt_fired_steps;        /* for the tests */
@@ -651,7 +875,7 @@ volatile int32_t mt_fired_steps;        /* for the tests */
  * pitch already taken by a lane before it, too), as a chord: the first pitch, the others as intervals from it. */
 void mt_fire_notes(int32_t track, int32_t step, int8_t notes[SQ_NOTES])
 {
-    int32_t t = track - MT_FIRST, n = 0, first = -1;
+    int32_t t = track - MT_FIRST, n = 0, first = -1, tlen;
     const uint8_t *data;
     struct mt_map *map;
     uint8_t lanes = 0;
@@ -659,6 +883,7 @@ void mt_fire_notes(int32_t track, int32_t step, int8_t notes[SQ_NOTES])
     if (!mt_track(track))
         return;
     data = fw_pattern + TRACK_DATA_SIZE * track;
+    tlen = track_len(track);
     mt_seq_next[t] = 0;
     mt_map_new[t] ^= 1;
     map = &mt_map[t][mt_map_new[t]];
@@ -668,8 +893,8 @@ void mt_fire_notes(int32_t track, int32_t step, int8_t notes[SQ_NOTES])
     for (int32_t l = 0; l < MT_LANES; l++) {
         int32_t p = (step >= 0 && step < 64) ? data[TRACK_SLOTS + 8 * step + l] : 0, carrier = -1;
         map->pitch[l] = 0;
-        if (p < 1 || p > 127 || ((mt.mutes[t] >> l) & 1))
-            continue;
+        if (p < 1 || p > 127 || ((mt.mutes[t] >> l) & 1) || own_lane(t, l, tlen))
+            continue;                   /* muted, or on its own playhead (queue_lanes) */
         for (int32_t k = 0; k < l && carrier < 0; k++)
             if (((lanes >> k) & 1) && map->pitch[k] == p)
                 carrier = k;
@@ -731,8 +956,6 @@ int32_t mt_seq_midi(const uint8_t *msg, int32_t len, int32_t buffer)
                                 send_put(mt_on_chan[t][r], mt_on_pitch[t][r], 0);
                             }
                         }
-                    if (mt_task_on)
-                        mt_os_sem_post(mt_sem);
                     return 0;
                 }
             continue;
@@ -767,8 +990,6 @@ int32_t mt_seq_midi(const uint8_t *msg, int32_t len, int32_t buffer)
                     mt_on[t] |= (uint8_t)(1u << r);
                     mt_on_riders[t][l] |= (uint8_t)(1u << r);
                 }
-                if (mt_on_riders[t][l] && mt_task_on)
-                    mt_os_sem_post(mt_sem);
                 return 0;
             }
         }
@@ -783,6 +1004,8 @@ static void stop_routed(void)
 {
     if (fw_transport == 1)
         return;
+    for (int32_t t = 0; t < MT_TRACKS; t++)
+        mt_n[t] = -1;                   /* 0.2: the playheads start over at PLAY */
     for (int32_t t = 0; t < MT_TRACKS; t++) {
         for (int32_t l = 0; l < MT_LANES && mt_on[t]; l++)
             if ((mt_on[t] >> l) & 1) {
@@ -893,7 +1116,8 @@ int32_t mt_live_note(int32_t track, int32_t note, int32_t vel, int32_t on, int32
     note_start(track, lane, note);
     if (note >= 1 && note <= 127)
         mt_pen[t][lane] = (uint8_t)note;
-    if ((source == 0x40 || source == 0x80) && live_recording() && (step = hit_step(track)) >= 0) {
+    if ((source == 0x40 || source == 0x80) && live_recording()
+        && (step = own_lane(t, lane, track_len(track)) ? own_hit_step(track, lane) : hit_step(track)) >= 0) {
         set_lane_pitch(track, step, lane, note);
         mt_rec_count++;
     }
@@ -956,7 +1180,8 @@ const struct core_projdata mt_projdata = { 0x4d54524bu /* "MTRK" */, CORE_PROJDA
  * LFO pressed there shows Lane Velocity on the same page, and pressed again goes on to the stock's next page. Its knob
  * boxes are empty: Multitrack draws the 8 lanes over them and takes the knobs while it's shown. */
 struct core_page mt_page = { 28, PAGE_MIDI_LFO, "MULTI", "Lane Channels", { 0 }, 0, 0, 0 };
-static int32_t mt_page_vel;             /* the page shows Lane Velocity */
+static int32_t mt_page_view;            /* 0 Lane Channels, 1 Lane Velocity, 2 Lane Length, 3 Lane Speed */
+static const char *const mt_view_titles[4] = { "Lane Channels", "Lane Velocity", "Lane Length", "Lane Speed" };
 static int32_t mt_lfo_taken;
 static void *mt_brain;
 static int32_t mt_page_acc[8];
@@ -982,18 +1207,18 @@ static int32_t shown_page_idx(void)
     return beg[cur];
 }
 
-/* 1 Lane Channels, 2 Lane Velocity, 0 the page isn't shown. */
+/* 1 Lane Channels, 2 Lane Velocity, 3 Lane Length, 4 Lane Speed; 0 the page isn't shown. */
 static int32_t multi_page(void)
 {
     int32_t idx = shown_page_idx();
     if (idx < 0)
         return 0;
     if (idx != mt_page.idx) {
-        mt_page_vel = 0;
-        mt_page.title = "Lane Channels";
+        mt_page_view = 0;
+        mt_page.title = mt_view_titles[0];
         return 0;
     }
-    return mt_page_vel ? 2 : 1;
+    return mt_page_view + 1;
 }
 
 static void page_turn(int32_t page, int32_t enc, int32_t counts)
@@ -1018,9 +1243,16 @@ static void page_turn(int32_t page, int32_t enc, int32_t counts)
             return;
         release_track(track);           /* a held note ends on the channel it started on */
         mt.chan[t][lane] = (uint8_t)c;
-    } else {
+    } else if (page == 2) {
         int32_t v = mt.vel[t][lane] + steps;
         mt.vel[t][lane] = (uint8_t)(v < 1 ? 1 : v > 127 ? 127 : v);
+    } else if (page == 3) {             /* 0.2: 1 up to the track's length; the track's own length is TRK (0) */
+        int32_t tl = track_len(track), v = (mt.len[t][lane] ? mt.len[t][lane] : tl) + steps;
+        v = v < 1 ? 1 : v > tl ? tl : v;
+        mt.len[t][lane] = (uint8_t)(v == tl ? 0 : v);
+    } else {                            /* 0.2: a speed of mt_speeds */
+        int32_t v = mt.speed[t][lane] + steps;
+        mt.speed[t][lane] = (uint8_t)(v < 0 ? 0 : v >= SPEEDS ? SPEEDS - 1 : v);
     }
     rearm(track);
     mt_flash[t][lane] = FLASH_TICKS;
@@ -1131,9 +1363,9 @@ int32_t mt_key(void *brain, void *ev)
                 mt_lfo_taken = 0;
             return 1;
         }
-        if (!up && !(flags & CORE_KEY_REPEAT) && !(flags & CORE_KEY_FUNC) && multi_page() == 1) {
-            mt_page_vel = 1;
-            mt_page.title = "Lane Velocity";
+        if (!up && !(flags & CORE_KEY_REPEAT) && !(flags & CORE_KEY_FUNC) && (k = multi_page()) >= 1 && k <= 3) {
+            mt_page_view = k;           /* Channels -> Velocity -> Length -> Speed, then the stock's next page */
+            mt_page.title = mt_view_titles[k];
             mt_lfo_taken = 1;
             mt_dirty = 1;
             return 1;
@@ -1250,7 +1482,7 @@ int32_t mt_key(void *brain, void *ev)
     mt_key_note[k] = (int8_t)mt_pen[t][k];
     note_start(track, k, mt_pen[t][k]);
     if (live_recording()) {             /* LIVE RECORDING: the lane's pen note at the nearest step */
-        int32_t step = hit_step(track);
+        int32_t step = own_lane(t, k, track_len(track)) ? own_hit_step(track, k) : hit_step(track);
         if (step >= 0) {
             set_lane_pitch(track, step, k, mt_pen[t][k]);
             mt_rec_count++;
@@ -1526,13 +1758,24 @@ void mt_leds(void *mgr)
         int32_t len = track_len(track), first = 16 * grid_page(track), lane = selected_lane(t), playing = -1;
         if (!data)
             return;
-        if (fw_transport == 1 && mt_fire[t].step >= 0)
+        int32_t own = own_lane(t, lane, len), llen = mt.len[t][lane] ? mt.len[t][lane] : len;
+        if (fw_transport == 1 && own && mt_n[t] >= 0)
+            playing = mt_lane_k[t][lane];   /* 0.2: a lane on its own playhead shows its own step */
+        else if (fw_transport == 1 && mt_fire[t].step >= 0)
             playing = (mt_fire[t].step - LEAD_STEPS + len) % len;
         for (int32_t k = 0; k < KEY_STEPS; k++) {
-            int32_t step = first + k;
-            if (step >= len || step == playing)
+            int32_t step = first + k, c;
+            if (step >= len)
                 continue;
-            FW_LED_SET(mgr, k + 1, LED_LAYER, lane_pitch(data, step, lane) ? LED_RED : LED_DARK);
+            if (step == playing) {
+                if (!own)
+                    continue;           /* the stock's playhead */
+                c = LED_WHITE;
+            } else if (step >= llen)
+                c = lane_pitch(data, step, lane) ? LED_DIM_RED : LED_DARK;  /* past the lane's length: not played */
+            else
+                c = lane_pitch(data, step, lane) ? LED_RED : LED_DARK;
+            FW_LED_SET(mgr, k + 1, LED_LAYER, c);
         }
         return;
     }
@@ -1572,8 +1815,8 @@ static void draw_page(void *bmp, int32_t page, int32_t track)
     sel = selected_lane(t);
     tch = midi_channel(track);
     ((rect_fn)fw_fillrect)(bmp, 19, 54, 118, 63, 0);
-    ((text_fn)fw_textf)(bmp, (const void *)fw_font_title, 20, TITLE_Y, -1, "%s (%d/2)",
-                        page == 2 ? "Lane Velocity" : "Lane Channels", (int)page);
+    ((text_fn)fw_textf)(bmp, (const void *)fw_font_title, 20, TITLE_Y, -1, "%s (%d/4)", mt_view_titles[page - 1],
+                        (int)page);
     ((rect_fn)fw_fillrect)(bmp, 19, 54, 118, 63, -1);
     for (int32_t l = 0; l < MT_LANES; l++) {
         int32_t x = 20 + 27 * (l & 3), top = 12 + 26 * (l >> 2);
@@ -1591,10 +1834,21 @@ static void draw_page(void *bmp, int32_t page, int32_t track)
                 else
                     ((text_fn)fw_textf)(bmp, (const void *)fw_font5, x + 4, 59 - (top + 18), -1, "OFF");
             }
-        } else {
+        } else if (page == 2) {
             ((text_fn)fw_textf)(bmp, (const void *)fw_font5, x + 4, 59 - (top + 11), -1, "%d", (int)mt.vel[t][l]);
             if ((mt.mutes[t] >> l) & 1)
                 ((text_fn)fw_textf)(bmp, (const void *)fw_font5, x + 4, 59 - (top + 18), -1, "MUTE");
+        } else if (page == 3) {         /* 0.2: TRK and the track's length, or the lane's own */
+            if (mt.len[t][l])
+                ((text_fn)fw_textf)(bmp, (const void *)fw_font5, x + 4, 59 - (top + 11), -1, "%d", (int)mt.len[t][l]);
+            else {
+                ((text_fn)fw_textf)(bmp, (const void *)fw_font5, x + 4, 59 - (top + 11), -1, "TRK");
+                ((text_fn)fw_textf)(bmp, (const void *)fw_font5, x + 4, 59 - (top + 18), -1, "(%d)",
+                                    (int)track_len(track));
+            }
+        } else {                        /* 0.2: the lane's speed */
+            ((text_fn)fw_textf)(bmp, (const void *)fw_font5, x + 4, 59 - (top + 11), -1, "%s",
+                                mt_speed_names[mt.speed[t][l]]);
         }
         if (l == sel)
             ((rect_fn)fw_fillrect)(bmp, x + 2, y0 + 1, x + 24, y1 - 1, -1);

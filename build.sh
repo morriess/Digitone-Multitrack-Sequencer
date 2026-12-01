@@ -9,7 +9,7 @@ set -euo pipefail
 
 ELEKLOADER_REPO="https://github.com/irpina/elekloader.git"
 ELEKLOADER_COMMIT="d208dbd0bb790ac6a271156387248709901e8520"   # core-dn1 5.4, seq-events-dn1 0.1 (as Drum Mode 0.11)
-VERSION_LABEL="M010"
+VERSION_LABEL="M020"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 stock="${1:?usage: ./build.sh /path/to/Digitone_and_Digitone_Keys_OS1.44.syx [output.syx]}"
