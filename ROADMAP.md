@@ -29,6 +29,15 @@ Its IDs are chosen so the two can share a firmware later.
 - **A length per lane** (polymeter, e.g. a 16-step bass against a 12-step arp) and **speed and
   start/end per lane**. Each lane needs its own playhead, and those lanes would be played by
   Multitrack itself instead of the stock sequencer.
+  - **Must keep swing and microtiming.** The stock applies them only to the notes it plays,
+    so Multitrack applies them itself to the lanes it plays: the pattern's swing on the
+    lane's even steps, and the microtiming nudge stored on the lane's own step. First step:
+    find where swing and per-step microtiming are kept in the pattern data (diff memory in
+    digiemu while changing them).
+  - To decide: trig conditions and probability on those lanes (recreate them too, or leave
+    them out at first).
+  - The same approach should work for Drum Mode's lanes later. Drum Mode 0.11 already has a
+    note task with precise timing.
 - **One CC per lane**, like OXI's single mod lane per Multitrack lane: one CC number per lane
   with a value per step, or a simple LFO.
 - **Velocity and gate per step per lane.** Today a step's length is shared by its lanes,
