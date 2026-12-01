@@ -1,3 +1,5 @@
+![Multitrack Sequencer: 8 lanes per MIDI track, a channel per lane](docs/banner/multitrack-banner.jpg)
+
 # Digitone Multitrack Sequencer
 
 A custom-firmware mod for the **Elektron Digitone mk1 (OS 1.44)** that turns a MIDI track
