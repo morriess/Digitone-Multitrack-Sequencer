@@ -109,7 +109,8 @@ def main():
     check('LFO twice shows Lane Channels: the cells are drawn', sum(d.pixel(21, y) for y in range(13, 36)) > 15)
     turn_until('A', lambda: chans()[0], 3)
     turn_until('B', lambda: chans()[1], 5)
-    check('knob A: lane 1 on channel 3, knob B: lane 2 on 5', chans() == [3, 5, 0, 0, 0, 0, 0, 0], str(chans()))
+    turn_until('C', lambda: chans()[2], 7)
+    check('knob A: lane 1 on channel 3, B: lane 2 on 5, C: lane 3 on 7', chans() == [3, 5, 7, 0, 0, 0, 0, 0], str(chans()))
     d.tap('LFO', after_ms=500)
     d.turn('B', -40, after_ms=30)
     turn_until('B', lambda: vels()[1], 60)
@@ -158,6 +159,15 @@ def main():
     check('step 5 held + knob A: lane 2 there 3 up, lane 1 untouched', slots(4)[1] == pen2 + 3 and slots(4)[0] == 60,
           str(slots(4)))
     check('the held step\'s trig stayed', trig(4), str(trig(4)))
+    # Lane 3 on step 1 at its pen note, 60: the same pitch as lane 1 there (a unison on another channel).
+    d.press('TRIG', after_ms=60)
+    d.tap('3', after_ms=200)
+    d.release('TRIG', after_ms=300)
+    d.tap('1', hold_ms=60, after_ms=200)
+    check('lane 3 on step 1 at 60, beside lane 1\'s 60', slots(0)[:3] == [60, 0, 60], str(slots(0)))
+    d.press('TRIG', after_ms=60)
+    d.tap('2', after_ms=200)
+    d.release('TRIG', after_ms=300)
     d.tap('9', hold_ms=60, after_ms=200)    # a quick tap on a step lane 2 doesn't play: adds it
     d.tap('9', hold_ms=60, after_ms=200)    # and again: takes it out
     check('a quick tap adds the lane, a second takes it out (lane 1 stays)', slots(8)[1] == 0 and slots(8)[0] == 60,
@@ -177,7 +187,10 @@ def main():
     check('lane 1 plays 60 on channel 3 at 100 (4 steps a bar)', on.count((2, 60, 100)) >= 4, str(on))
     check('lane 2 plays its step 11 note on channel 5 at 60', (4, pen2, 60) in on, str(on))
     check('lane 2 plays step 5\'s own pitch (3 up) on channel 5', (4, pen2 + 3, 60) in on, str(on))
+    check('lane 3 plays the same pitch, 60, on channel 7 (a unison with lane 1)', on.count((6, 60, 100)) >= 1, str(on))
+    check('and lane 1 still plays its 60 on step 1 too', on.count((2, 60, 100)) >= 4, str(on))
     check('nothing on the track\'s channel', not any(c == tch for c, n, v in on), str(on))
+    check('the rider notes went out through the task', d.peek32(S['mt_rider_count']) >= 2, str(d.peek32(S['mt_rider_count'])))
     check('every note on got its note off on the same channel', not balanced(m), str(balanced(m)))
     check('the sequencer\'s notes were routed', d.peek32(S['mt_routed_count']) >= 6, str(d.peek32(S['mt_routed_count'])))
 
@@ -193,6 +206,8 @@ def main():
     m = din()
     check('muted, lane 1 plays nothing; lane 2 still plays', not any(c == 2 for c, n, v in ons(m))
           and any(c == 4 for c, n, v in ons(m)), str(ons(m)))
+    check('with lane 1 muted, lane 3 still plays its 60 on channel 7', (6, 60, 100) in ons(m), str(ons(m)))
+    check('and every note on got its note off', not balanced(m), str(balanced(m)))
     d.press('FUNC', after_ms=40)
     d.tap('1', hold_ms=60, after_ms=60)
     d.release('FUNC', after_ms=300)

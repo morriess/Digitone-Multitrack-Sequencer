@@ -15,7 +15,8 @@ Its IDs are chosen so the two can share a firmware later.
   shared kits in the project (`MTRK`), with the kit number in the pattern's setting (id 189),
   the same way Drum Mode keeps its kits.
 - Playback through the stock sequencer: lane pitches swapped in at each step, notes moved
-  to the lane's channel and velocity on the way out.
+  to the lane's channel and velocity on the way out. Lanes sharing a pitch on a step ride on
+  the first one's note, sent by Multitrack's own note task.
 - Editing: lane keys, pen note, mutes, GRID RECORDING per lane with knob A for pitch,
   KEYBOARD mode and LIVE RECORDING into the selected lane.
 - The MULTITRACK page (mod page 28): Lane Channels and Lane Velocity.
@@ -32,7 +33,6 @@ Its IDs are chosen so the two can share a firmware later.
   with a value per step, or a simple LFO.
 - **Velocity and gate per step per lane.** Today a step's length is shared by its lanes,
   and each lane has one velocity.
-- **Two lanes on the same pitch on one step** (today only the first plays).
 - **Combining with Drum Mode in one firmware.** Multitrack already refuses Drum Mode tracks.
   Drum Mode needs the same check (reading Multitrack's id 189), and the combined project
   data has to fit core's 480 bytes (Drum Mode about 180, Multitrack about 164, DigiArp 272).

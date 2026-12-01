@@ -5,34 +5,127 @@
   "title": "Multitrack Sequencer (8 lanes per MIDI track, a pitch per step and a channel per lane)",
   "category": "Sequencer",
   "author": "morriess",
-  "description": "Multitrack Sequencer turns a Digitone mk1 MIDI track into 8 lanes, in the spirit of the OXI One's Multitrack mode: each lane is a mono sequence with a pitch per step, and sends on a MIDI channel of its own (or the track's) at its own velocity, so one MIDI track can play up to 8 parts on different instruments. Beta. Turn it on per MIDI track and per pattern in the Mod Menu (hold a track key, MULTITRACK). Keys 1-8 select a lane and play its pen note (hold one and turn A to pick the note); TRIG + 1-8 selects silently; FUNC + 1-8 mutes. In GRID RECORDING keys 1-16 add or take out the selected lane's steps; hold steps and turn A (NOTE) to set their pitch. KEYBOARD mode plays the selected lane, and LIVE RECORDING writes it. Lane channels and velocities on the MULTITRACK page behind LFO (Lane Channels, LFO again for Lane Velocity), saved per pattern with the project. Timing, swing, micro timing, conditions and note length stay the stock's. No CCs or p-locks per lane: they stay on the track's channel. OS 1.44 only. Needs core-dn1 5.3 or later and seq-events. Uses mod page 28.",
+  "description": "Multitrack Sequencer turns a Digitone mk1 MIDI track into 8 lanes, in the spirit of the OXI One's Multitrack mode: each lane is a mono sequence with a pitch per step, and sends on a MIDI channel of its own (or the track's) at its own velocity, so one MIDI track can play up to 8 parts on different instruments. Beta. Turn it on per MIDI track and per pattern in the Mod Menu (hold a track key, MULTITRACK). Keys 1-8 select a lane and play its pen note (hold one and turn A to pick the note); TRIG + 1-8 selects silently; FUNC + 1-8 mutes. In GRID RECORDING keys 1-16 add or take out the selected lane's steps; hold steps and turn A (NOTE) to set their pitch. KEYBOARD mode plays the selected lane, and LIVE RECORDING writes it. Lane channels and velocities on the MULTITRACK page behind LFO (Lane Channels, LFO again for Lane Velocity), saved per pattern with the project. Timing, swing, micro timing, conditions and note length stay the stock's. Two lanes may play the same pitch on one step (on different channels). No CCs or p-locks per lane: they stay on the track's channel. OS 1.44 only. Needs core-dn1 5.3 or later and seq-events. Uses mod page 28.",
   "device": "digitone-mk1",
   "os": "1.44",
   "sources": [
-    "multitrack.c"
+    "multitrack.c",
+    "rtos.s"
   ],
   "cflags": [
     "-Os",
     "-fno-tree-loop-distribute-patterns"
   ],
   "subscribe": [
-    { "event": "ev_boot_ui", "fn": "mt_boot", "order": 51 },
-    { "event": "ev_key", "fn": "mt_key", "order": 46 },
-    { "event": "ev_enc", "fn": "mt_enc", "order": 46 },
-    { "event": "ev_tick", "fn": "mt_tick", "order": 51 },
-    { "event": "ev_draw", "fn": "mt_draw", "order": 51 },
-    { "event": "ev_gen_trig", "fn": "mt_gen_trig", "order": 91 },
-    { "event": "ev_fire_notes", "fn": "mt_fire_notes", "order": 91 },
-    { "event": "ev_key_leds", "fn": "mt_leds", "order": 51 },
-    { "event": "ev_pattern_op", "fn": "mt_pattern_op", "order": 51 },
-    { "event": "ev_seq_midi", "fn": "mt_seq_midi", "order": 51 },
-    { "event": "ev_live_note", "fn": "mt_live_note", "order": 51 }
+    {
+      "event": "ev_boot_ui",
+      "fn": "mt_boot",
+      "order": 51
+    },
+    {
+      "event": "ev_key",
+      "fn": "mt_key",
+      "order": 46
+    },
+    {
+      "event": "ev_enc",
+      "fn": "mt_enc",
+      "order": 46
+    },
+    {
+      "event": "ev_tick",
+      "fn": "mt_tick",
+      "order": 51
+    },
+    {
+      "event": "ev_draw",
+      "fn": "mt_draw",
+      "order": 51
+    },
+    {
+      "event": "ev_gen_trig",
+      "fn": "mt_gen_trig",
+      "order": 91
+    },
+    {
+      "event": "ev_fire_notes",
+      "fn": "mt_fire_notes",
+      "order": 91
+    },
+    {
+      "event": "ev_key_leds",
+      "fn": "mt_leds",
+      "order": 51
+    },
+    {
+      "event": "ev_pattern_op",
+      "fn": "mt_pattern_op",
+      "order": 51
+    },
+    {
+      "event": "ev_seq_midi",
+      "fn": "mt_seq_midi",
+      "order": 51
+    },
+    {
+      "event": "ev_live_note",
+      "fn": "mt_live_note",
+      "order": 51
+    }
   ],
   "contribute": [
-    { "to": "core_menu", "order": 48, "data": "00000000", "relocs": [[0, "abs32", "sym:mt_menu", 0]] },
-    { "to": "core_projdata", "order": 51, "data": "00000000", "relocs": [[0, "abs32", "sym:mt_projdata", 0]] },
-    { "to": "core_pages", "order": 51, "data": "00000000", "relocs": [[0, "abs32", "sym:mt_page", 0]] },
-    { "to": "core_params", "order": 53, "data": "00000000", "relocs": [[0, "abs32", "sym:mt_lane_param", 0]] }
+    {
+      "to": "core_menu",
+      "order": 48,
+      "data": "00000000",
+      "relocs": [
+        [
+          0,
+          "abs32",
+          "sym:mt_menu",
+          0
+        ]
+      ]
+    },
+    {
+      "to": "core_projdata",
+      "order": 51,
+      "data": "00000000",
+      "relocs": [
+        [
+          0,
+          "abs32",
+          "sym:mt_projdata",
+          0
+        ]
+      ]
+    },
+    {
+      "to": "core_pages",
+      "order": 51,
+      "data": "00000000",
+      "relocs": [
+        [
+          0,
+          "abs32",
+          "sym:mt_page",
+          0
+        ]
+      ]
+    },
+    {
+      "to": "core_params",
+      "order": 53,
+      "data": "00000000",
+      "relocs": [
+        [
+          0,
+          "abs32",
+          "sym:mt_lane_param",
+          0
+        ]
+      ]
+    }
   ],
   "resources": {
     "core": "5.3",

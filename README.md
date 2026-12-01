@@ -66,8 +66,10 @@ it on the lane's channel at the lane's velocity.
   and reloads the lanes with the pattern, and they cost no extra memory. If you turn
   Multitrack on for a track that already has chords, its notes are read as lanes.
   Turned off, the track plays its steps as stock chords again.
-- Two lanes on the **same pitch on the same step**: only the first plays, because a chord
-  can't hold a note twice.
+- Two or more lanes can play the **same pitch on the same step** (a unison on different
+  synths). A chord holds each pitch once, so the extra lanes ride along with the first lane's
+  note: they go out right after it, on their own channels at their own velocities, and stop
+  when it stops. Two lanes on the same pitch *and* channel are one note, so it plays once.
 - The STEP RECORDING mode's trig keys do nothing on a Multitrack track. Use GRID
   RECORDING, or KEYBOARD mode with LIVE RECORDING.
 - It uses mod page **28**, which machines-dn1 also uses, so the two can't share a firmware.

@@ -12,8 +12,10 @@
  *   lane plays has a normal trig, so the stock saves, copies, clears and plays the steps, with their length, micro
  *   timing, conditions and swing. At each step the sequencer fires, the step's notes become the lanes' pitches
  *   (ev_fire_notes), and each note the MIDI engine sends goes out on its lane's channel at its lane's velocity
- *   (ev_seq_midi, which may change the message in place: checked on DIN in digiemu). Two lanes on one pitch in one
- *   step: the first plays (a chord can't hold a note twice).
+ *   (ev_seq_midi, which may change the message in place: checked on DIN in digiemu). Two or more lanes on one pitch
+ *   in one step: the chord holds the pitch once, for the first of them (it can't hold a note twice); the others ride
+ *   on it: when its note on goes out, Multitrack's note task sends theirs, on their channels at their velocities, and
+ *   their note offs with its note off. (Two lanes on one pitch and one channel are one note: it plays once.)
  * - Each lane's channel (TRK: the track's own, SRC's CHAN; or 1-16) and velocity, per pattern and per track: kept as
  *   kits in the project ("MTRK", copied when shared and changed, merged when equal) and named by the pattern's lane
  *   value (id 189, with on/off and the lane mutes), as Drum Mode keeps its drum kits.
@@ -557,6 +559,7 @@ static volatile uint8_t mt_seq_next[MT_TRACKS], mt_seq_hits[MT_TRACKS];   /* lan
  * note on hasn't gone out yet. A note on takes the older step's lane with its pitch first, then the newer's. */
 struct mt_map {
     uint8_t pitch[MT_LANES];
+    uint8_t riders[MT_LANES];           /* bit per lane: lanes on the same pitch, riding on this lane's note */
     volatile uint8_t pending;
 };
 static struct mt_map mt_map[MT_TRACKS][2];
@@ -566,7 +569,63 @@ static volatile uint8_t mt_map_new[MT_TRACKS];
  * off goes where its note on went, whatever changed since; STOP ends any left (stop_routed). */
 static volatile uint8_t mt_on[MT_TRACKS];
 static uint8_t mt_on_pitch[MT_TRACKS][MT_LANES], mt_on_chan[MT_TRACKS][MT_LANES];
+static uint8_t mt_on_riders[MT_TRACKS][MT_LANES];      /* the riders sounding with each lane's note */
 volatile int32_t mt_routed_count;       /* for the tests */
+
+/* The riders' notes: queued at interrupt level (mt_seq_midi, one writer), sent by Multitrack's own task through the
+ * port switch (MIDI isn't sent from inside the engine's interrupt). A ring; the semaphore wakes the task. */
+struct mt_send {
+    int8_t channel;
+    uint8_t note, vel;                  /* vel 0: the note off */
+};
+#define SEND_RING       32
+static struct mt_send mt_send[SEND_RING];
+static volatile uint32_t mt_send_head, mt_send_tail;
+extern int mt_os_task_create(void *tcb, void (*fn)(void), int prio, void *stack, int size);
+extern void mt_os_task_start(void *tcb);
+extern void mt_os_sem_init(void *sem, int count);
+extern void mt_os_sem_pend(void *sem);
+extern void mt_os_sem_post(void *sem);
+static uint32_t mt_tcb[32], mt_stack[512], mt_sem[4];
+static volatile int32_t mt_task_on;
+volatile int32_t mt_rider_count;        /* rider notes sent, for the tests */
+
+static void send_put(int32_t channel, int32_t note, int32_t vel)
+{
+    uint32_t h = mt_send_head;
+    if (h - mt_send_tail >= SEND_RING)
+        return;                         /* full: dropped */
+    mt_send[h % SEND_RING].channel = (int8_t)channel;
+    mt_send[h % SEND_RING].note = (uint8_t)note;
+    mt_send[h % SEND_RING].vel = (uint8_t)vel;
+    mt_send_head = h + 1;
+}
+
+static void mt_task(void)
+{
+    for (;;) {
+        mt_os_sem_pend(mt_sem);
+        while (mt_send_tail != mt_send_head) {
+            struct mt_send *e = &mt_send[mt_send_tail % SEND_RING];
+            if (e->vel)
+                FW_MIDI_NOTE_ON(e->channel, e->note, e->vel);
+            else
+                FW_MIDI_NOTE_OFF(e->channel, e->note);
+            mt_rider_count++;
+            mt_send_tail++;
+        }
+    }
+}
+
+static void task_start(void)
+{
+    if (mt_task_on)
+        return;
+    mt_os_sem_init(mt_sem, 0);
+    mt_task_on = 1;
+    mt_os_task_create(mt_tcb, mt_task, 1, mt_stack, sizeof mt_stack);
+    mt_os_task_start(mt_tcb);
+}
 
 /* seq-events' trig stage, interrupt level: the fired step and its time. */
 void mt_gen_trig(int32_t track, int32_t step, int32_t first, uint32_t *trig)
@@ -600,19 +659,25 @@ void mt_fire_notes(int32_t track, int32_t step, int8_t notes[SQ_NOTES])
     if (!mt_track(track))
         return;
     data = fw_pattern + TRACK_DATA_SIZE * track;
+    mt_seq_next[t] = 0;
     mt_map_new[t] ^= 1;
     map = &mt_map[t][mt_map_new[t]];
     map->pending = 0;
+    for (int32_t l = 0; l < MT_LANES; l++)
+        map->riders[l] = 0;
     for (int32_t l = 0; l < MT_LANES; l++) {
-        int32_t p = (step >= 0 && step < 64) ? data[TRACK_SLOTS + 8 * step + l] : 0, dup = 0;
+        int32_t p = (step >= 0 && step < 64) ? data[TRACK_SLOTS + 8 * step + l] : 0, carrier = -1;
         map->pitch[l] = 0;
         if (p < 1 || p > 127 || ((mt.mutes[t] >> l) & 1))
             continue;
-        for (int32_t k = 0; k < l; k++)
+        for (int32_t k = 0; k < l && carrier < 0; k++)
             if (((lanes >> k) & 1) && map->pitch[k] == p)
-                dup = 1;
-        if (dup)
+                carrier = k;
+        if (carrier >= 0) {             /* the pitch is in the chord already: this lane rides on that lane's note */
+            map->riders[carrier] |= (uint8_t)(1u << l);
+            mt_seq_next[t] |= (uint8_t)(1u << l);
             continue;
+        }
         map->pitch[l] = (uint8_t)p;
         lanes |= (uint8_t)(1u << l);
         if (first < 0) {
@@ -628,7 +693,7 @@ void mt_fire_notes(int32_t track, int32_t step, int8_t notes[SQ_NOTES])
     for (int32_t i = n ? n : 1; i < SQ_NOTES; i++)
         notes[i] = 0;
     map->pending = lanes;
-    mt_seq_next[t] = lanes;
+    mt_seq_next[t] |= lanes;
     mt_fired_steps++;
 }
 
@@ -654,8 +719,20 @@ int32_t mt_seq_midi(const uint8_t *msg, int32_t len, int32_t buffer)
         if (!on) {
             for (int32_t l = 0; l < MT_LANES; l++)
                 if (((mt_on[t] >> l) & 1) && mt_on_pitch[t][l] == m[1]) {
+                    uint8_t riders = mt_on_riders[t][l];
                     m[0] = (uint8_t)(st | mt_on_chan[t][l]);
                     mt_on[t] &= (uint8_t)~(1u << l);
+                    mt_on_riders[t][l] = 0;
+                    for (int32_t r = 0; r < MT_LANES && riders; r++)
+                        if ((riders >> r) & 1) {    /* the riders end with it */
+                            riders &= (uint8_t)~(1u << r);
+                            if ((mt_on[t] >> r) & 1) {
+                                mt_on[t] &= (uint8_t)~(1u << r);
+                                send_put(mt_on_chan[t][r], mt_on_pitch[t][r], 0);
+                            }
+                        }
+                    if (mt_task_on)
+                        mt_os_sem_post(mt_sem);
                     return 0;
                 }
             continue;
@@ -673,7 +750,25 @@ int32_t mt_seq_midi(const uint8_t *msg, int32_t len, int32_t buffer)
                 mt_on_pitch[t][l] = m[1];
                 mt_on_chan[t][l] = (uint8_t)lch;
                 mt_on[t] |= (uint8_t)(1u << l);
+                mt_on_riders[t][l] = 0;
                 mt_routed_count++;
+                for (int32_t r = 0; r < MT_LANES; r++) {
+                    int32_t rch;
+                    if (!((map->riders[l] >> r) & 1))
+                        continue;
+                    rch = mt.chan[t][r] ? mt.chan[t][r] - 1 : ch;
+                    if (rch == lch)
+                        continue;       /* the same pitch on the same channel: one note, already playing */
+                    if ((mt_on[t] >> r) & 1)
+                        send_put(mt_on_chan[t][r], mt_on_pitch[t][r], 0);   /* its note before, if still on */
+                    send_put(rch, m[1], mt.vel[t][r]);
+                    mt_on_pitch[t][r] = m[1];
+                    mt_on_chan[t][r] = (uint8_t)rch;
+                    mt_on[t] |= (uint8_t)(1u << r);
+                    mt_on_riders[t][l] |= (uint8_t)(1u << r);
+                }
+                if (mt_on_riders[t][l] && mt_task_on)
+                    mt_os_sem_post(mt_sem);
                 return 0;
             }
         }
@@ -692,6 +787,7 @@ static void stop_routed(void)
         for (int32_t l = 0; l < MT_LANES && mt_on[t]; l++)
             if ((mt_on[t] >> l) & 1) {
                 mt_on[t] &= (uint8_t)~(1u << l);
+                mt_on_riders[t][l] = 0;
                 FW_MIDI_NOTE_OFF(mt_on_chan[t][l], mt_on_pitch[t][l]);
             }
     }
@@ -1363,6 +1459,7 @@ static void paste_check(void)
 /* ---- the UI tick ---------------------------------------------------------------------------------------------- */
 void mt_tick(void *ctrl)
 {
+    task_start();                       /* the task that sends the riders' notes */
     stop_routed();
     if (pattern_follow()) {
         sq_rearm(0xf0u);
