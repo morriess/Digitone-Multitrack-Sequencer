@@ -1,45 +1,75 @@
 # Digitone Multitrack Sequencer
 
-A custom-firmware mod for the **Elektron Digitone mk1 (OS 1.44)** that adds OXI One
-Multitrack-style sequencing to the MIDI tracks: each of a track's 8 lanes can send on
-**its own MIDI channel**, so one MIDI track can drive up to 8 parts on different
-instruments, and the 4 MIDI tracks up to 32.
+A custom-firmware mod for the **Elektron Digitone mk1 (OS 1.44)** that turns a MIDI track
+into **8 lanes**, in the spirit of the OXI One's Multitrack mode. Each lane is a **mono
+sequence with a pitch per step**, and sends on **a MIDI channel of its own** at its own
+velocity. One MIDI track can play up to 8 parts on different instruments, and the 4 MIDI
+tracks up to 32.
 
-> **Early development: 0.1.0 builds, but hasn't been tested in the emulator or on a unit yet.**
-> See the [roadmap](ROADMAP.md).
+> **Beta (0.1.0).** Tested in the [digiemu](https://github.com/irpina/digiemu) emulator, not
+> yet on a unit. See the [roadmap](ROADMAP.md).
 
-## Based on Drum Mode
+It's its own mod and builds its own firmware. It's a sibling of
+[Drum Mode](https://github.com/morriess/Digitone-Drum-Mode), and follows the same ways of
+finding things in the OS. It uses its own IDs, page and project data, so the two can go into
+one firmware later. Multitrack already refuses to turn on for a track where Drum Mode is on.
 
-This mod builds on **[Drum Mode](https://github.com/morriess/Digitone-Drum-Mode)**, which turns
-a MIDI track into 8 drum lanes on the track's one MIDI channel. Drum Mode's code, docs and
-history stay in its own repo. This repo holds only the changes, as patches, and a build script
-that fetches Drum Mode at a fixed commit and applies them. For a stable, released build, use
-Drum Mode.
+## Using it
 
-## What 0.1 adds
+**Turn it on:** hold a MIDI track's key for the Mod Menu and pick **MULTITRACK**. It's per
+MIDI track (A–D) and per pattern. The track's **CHAN must be on** (MIDI track, SRC page:
+FUNC + push A), or nothing is sent.
 
-- **A channel per lane:** `TRK` (the track's own channel, as in Drum Mode) or **1–16**.
-  Saved per pattern and per track. A pattern without channels plays exactly as in Drum Mode.
-- **Drum Channels**, a third DRUM view: on a Drum Mode track press LFO (LFO page), then
-  LFO again for Drum Notes, Drum Velocity and then **Drum Channels**. Knobs A–H set lanes 1–8.
-  A `TRK` cell shows the track's channel underneath.
-- **Playback keeps the stock timing.** The stock sequencer still plays the steps. A routed
-  lane's notes are moved to its channel just before they leave, so swing, micro timing and
-  note length stay the stock's. Each routed lane plays at **its own velocity**, where Drum
-  Mode plays a whole step at its loudest lane's velocity.
-- The pads, note repeat and ratchets send on the lane's channel too. A routed note still
-  sounding at STOP gets its note off.
+**Lanes:** on a Multitrack track (KEYBOARD mode off, not recording):
+- **Keys 1–8** select lanes 1–8 and play the lane's *pen note* while held.
+- **Hold a lane key and turn A** to pick its pen note, the note new steps get.
+- **TRIG held + 1–8** selects a lane silently, in any mode.
+- **FUNC + 1–8** mutes or unmutes a lane.
+- The screen's top-right corner shows the 8 lanes: lit while they play, a dash when
+  muted, the selected one underlined.
 
-**Not in 0.1:** CCs or p-locks per lane. The track's CCs, LFO and p-locks stay on the track's
-own channel. The track's **CHAN must be on** for any lane to send. Lanes play their fixed lane
-note (as in Drum Mode), so 0.1 suits drums and one-shot parts spread over several instruments,
-not melodies. See the [roadmap](ROADMAP.md) for what's parked.
+**Programming steps (GRID RECORDING):** the 16 trig keys show the **selected lane's** steps
+on the current page. A tap adds the lane at its pen note, and a tap on a step it already
+plays takes it out. **Hold steps and turn A** (NOTE on the TRIG page) to move the selected
+lane's pitch on those steps. The other knobs stay the stock's for the held steps (LEN,
+micro timing, conditions and so on), and those apply to the whole step, all lanes together.
 
-**Things to know:**
-- If two lanes have the same note, the first one decides the channel, as Drum Mode does for mutes.
-- A stock MIDI track on the same channel as a Drum Mode track also gets its notes moved, if
-  they match one of the routed lanes' notes. Give each track its own channel.
-- In the Mod Menu the entry is still called DRUM MODE.
+**Playing and recording live:** in **KEYBOARD mode** the trig keys play the selected lane
+chromatically on its channel, and **LIVE RECORDING** writes what you play into that lane.
+Without KEYBOARD mode, keys 1–8 record their lane's pen note in LIVE RECORDING. MIDI notes
+coming in on the track's channel play the selected lane but aren't recorded.
+
+**Channels and velocities:** on the **MULTITRACK page**, press LFO to reach the LFO page,
+then LFO again for **Lane Channels**, and once more for **Lane Velocity**. Knobs A–H are
+lanes 1–8. A channel is `TRK` (the track's own channel, shown underneath) or 1–16. These
+are saved **per pattern and per track** with the project.
+
+**Playback:** the stock sequencer plays the steps, so timing, swing, micro timing,
+conditions and note length are the stock's. Multitrack swaps in each lane's pitch and sends
+it on the lane's channel at the lane's velocity.
+
+### Not in 0.1
+
+- **No CC or p-locks per lane.** The track's CCs, LFO and p-locks stay on the track's own
+  channel.
+- **One length per step for all lanes, and no velocity per step.** Each lane has one
+  velocity.
+- **No length or speed per lane** yet: every lane follows the track's length.
+- See the [roadmap](ROADMAP.md) for what's planned.
+
+### Things to know
+
+- **How the lanes are stored:** a MIDI step has 8 note slots, which the stock uses for a
+  chord. Multitrack uses slot *n* for lane *n*'s pitch. So the stock saves, copies, clears
+  and reloads the lanes with the pattern, and they cost no extra memory. If you turn
+  Multitrack on for a track that already has chords, its notes are read as lanes.
+  Turned off, the track plays its steps as stock chords again.
+- Two lanes on the **same pitch on the same step**: only the first plays, because a chord
+  can't hold a note twice.
+- The STEP RECORDING mode's trig keys do nothing on a Multitrack track. Use GRID
+  RECORDING, or KEYBOARD mode with LIVE RECORDING.
+- It uses mod page **28**, which machines-dn1 also uses, so the two can't share a firmware.
+  (Drum Mode uses 27.)
 
 ## Build
 
@@ -49,33 +79,21 @@ not melodies. See the [roadmap](ROADMAP.md) for what's parked.
 ```
 
 Needs git, python3 and an m68k cross compiler (`m68k-elf-gcc` or `m68k-linux-gnu-gcc`). The
-script fetches Drum Mode into `.cache/drum-mode` at the commit pinned in `build.sh`, applies
-`patches/*.patch` in order, and runs Drum Mode's build, which fetches elekloader.
+script fetches [elekloader](https://github.com/irpina/elekloader) at a fixed commit and
+builds core, seq-events and Multitrack into the firmware. Your stock OS file is never copied
+into the repo.
 
 ## Test (emulator)
 
-With a [digiemu](https://github.com/irpina/digiemu) checkout (and its patched Unicorn), after
-a build:
+With a [digiemu](https://github.com/irpina/digiemu) checkout and its patched Unicorn
+(`tools/install-patched-unicorn.sh`), after a build:
 
 ```sh
-cd .cache/drum-mode
-DIGIEMU=~/digiemu uv run --project ~/digiemu python tests/test_lane_channels.py ../../out/Digitone_OS1.44_Multitrack.syx
+DIGIEMU=~/digiemu uv run --project ~/digiemu python tests/test_multitrack.py out/Digitone_OS1.44_Multitrack.syx
 ```
 
-Drum Mode's own tests in `.cache/drum-mode/tests/` run against the same build.
-
-## Working on the patch
-
-Edit the files in `.cache/drum-mode`, build there (`./build.sh <stock.syx>`), then write the
-changes back to the patch:
-
-```sh
-git -C .cache/drum-mode add -N src tests && git -C .cache/drum-mode diff > patches/0001-lane-channels.patch
-```
-
-Note: running `./build.sh` in this repo resets `.cache/drum-mode` to the pinned commit plus
-the patches, so save your edits to the patch first.
+`tests/emu_session.py` is the emulator harness from Drum Mode's tests.
 
 ## License
 
-GPL-2.0-or-later, as Drum Mode and elekloader.
+GPL-2.0-or-later, as elekloader and Drum Mode.

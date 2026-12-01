@@ -3,14 +3,13 @@
 #
 #   ./build.sh /path/to/Digitone_and_Digitone_Keys_OS1.44.syx [output.syx]
 #
-# The Multitrack Sequencer is Drum Mode plus the patches in patches/. This script fetches Drum Mode at
-# a fixed commit (into .cache/drum-mode), applies the patches, and runs Drum Mode's own build.
 # Needs: git, python3, and an m68k cross toolchain (m68k-elf-gcc or m68k-linux-gnu-gcc).
 # The stock OS file is yours; it is never copied into this repo.
 set -euo pipefail
 
-DRUMMODE_REPO="https://github.com/morriess/Digitone-Drum-Mode.git"
-DRUMMODE_COMMIT="3a11242d1985a3ec9ec8fb400aa25aee28879400"   # Drum Mode 0.11.0 + Modwerk base patches
+ELEKLOADER_REPO="https://github.com/irpina/elekloader.git"
+ELEKLOADER_COMMIT="d208dbd0bb790ac6a271156387248709901e8520"   # core-dn1 5.4, seq-events-dn1 0.1 (as Drum Mode 0.11)
+VERSION_LABEL="M010"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 stock="${1:?usage: ./build.sh /path/to/Digitone_and_Digitone_Keys_OS1.44.syx [output.syx]}"
@@ -19,16 +18,39 @@ out="${2:-$here/out/Digitone_OS1.44_Multitrack.syx}"
 mkdir -p "$(dirname "$out")"
 out="$(cd "$(dirname "$out")" && pwd)/$(basename "$out")"
 
-dm="$here/.cache/drum-mode"
-if [ ! -d "$dm/.git" ]; then
-    git clone --quiet "$DRUMMODE_REPO" "$dm"
+if [ -z "${ELEKLOADER_CROSS:-}" ]; then
+    if command -v m68k-elf-gcc >/dev/null; then export ELEKLOADER_CROSS=m68k-elf-
+    elif command -v m68k-linux-gnu-gcc >/dev/null; then export ELEKLOADER_CROSS=m68k-linux-gnu-
+    else echo "No m68k cross compiler found (m68k-elf-gcc or m68k-linux-gnu-gcc)." >&2; exit 1
+    fi
 fi
-git -C "$dm" fetch --quiet origin "$DRUMMODE_COMMIT" 2>/dev/null || true
-# A clean Drum Mode at the pinned commit, then the patches in order. (Its .cache, elekloader, is kept.)
-git -C "$dm" checkout --quiet --force "$DRUMMODE_COMMIT"
-git -C "$dm" clean --quiet -fd -e .cache -e out
-for p in "$here"/patches/*.patch; do
-    git -C "$dm" apply --whitespace=nowarn "$p"
-done
 
-"$dm/build.sh" "$stock" "$out"
+# elekloader at a fixed commit, so every build uses the same core.
+ek="$here/.cache/elekloader"
+if [ ! -d "$ek/.git" ]; then
+    git clone --quiet "$ELEKLOADER_REPO" "$ek"
+fi
+git -C "$ek" fetch --quiet origin "$ELEKLOADER_COMMIT" 2>/dev/null || true
+git -C "$ek" checkout --quiet "$ELEKLOADER_COMMIT"
+export PYTHONPATH="$ek"
+
+build() { python3 -m elekloader.sdk.build "$1" --stock "$stock"; }
+
+build "$ek/mods/core-dn1"
+build "$ek/mods/seq-events-dn1"
+rm -rf "$here/src/out"
+build "$here/src"
+
+version_of() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$1"; }
+core="$ek/mods/core-dn1/out/core-$(version_of "$ek/mods/core-dn1/mod.json")-os1.44.elemod"
+seq="$ek/mods/seq-events-dn1/out/seq-events-$(version_of "$ek/mods/seq-events-dn1/mod.json")-os1.44.elemod"
+mt_version="$(version_of "$here/src/mod.json")"
+mt="$here/src/out/multitrack-$mt_version-os1.44.elemod"
+[ -f "$mt" ] || mt="$here/src/out/multitrack-$mt_version.elemod"     # a mod for one OS version has no suffix
+
+python3 -m elekloader.lint "$mt" --stock "$stock" --with "$core" --with "$seq"
+python3 -m elekloader.patch --stock "$stock" --mod "$core" --mod "$seq" --mod "$mt" \
+    --out "$out" --version "$VERSION_LABEL"
+
+echo
+echo "Built: $out  (shows as OS version $VERSION_LABEL on the unit)"
