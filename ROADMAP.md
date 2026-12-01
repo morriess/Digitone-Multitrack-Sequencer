@@ -1,8 +1,8 @@
 # Multitrack Sequencer: roadmap
 
-Digitone Multitrack Sequencer builds on Drum Mode (forked from
-[Digitone-Drum-Mode](https://github.com/morriess/Digitone-Drum-Mode) at 0.11.0 plus the Modwerk
-base patches). The aim is OXI One Multitrack-style sequencing: one MIDI track drives up to 8
+Digitone Multitrack Sequencer builds on
+[Drum Mode](https://github.com/morriess/Digitone-Drum-Mode) (0.11.0 plus the Modwerk base
+patches), whose code lives in its own repo. The aim is OXI One Multitrack-style sequencing: one MIDI track drives up to 8
 lanes, and **each lane can send on its own MIDI channel**. That turns 4 MIDI tracks into up to
 32 mono parts.
 
